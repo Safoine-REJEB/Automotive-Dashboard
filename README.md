@@ -1,8 +1,8 @@
-# 🚗 Automotive Dashboard – Multi-Node Embedded Monitoring & Control System
+# 🚗 Automotive Dashboard – Distributed Embedded Monitoring & Control System
 
-A vehicle-inspired embedded system combining **CAN bus communication, multi-microcontroller coordination, sensor acquisition, actuator control, and IoT-based remote monitoring**.
+A multi-microcontroller automotive-inspired embedded system combining **CAN bus communication, sensor acquisition, actuator control, real-time processing, and IoT-based remote monitoring**.
 
-The project demonstrates a distributed automotive architecture in which multiple microcontrollers handle different responsibilities, from driver inputs and vehicle control to sensor monitoring and wireless telemetry visualization.
+The project explores a distributed automotive architecture in which multiple embedded platforms cooperate to handle driver inputs, vehicle-related operations, sensor monitoring, and wireless telemetry.
 
 ---
 
@@ -10,132 +10,216 @@ The project demonstrates a distributed automotive architecture in which multiple
 
 The system is built around three microcontroller platforms:
 
-- **Arduino Uno:** Handles driver inputs, lighting commands, and LED matrix indicators.
-- **STM32F407 Discovery:** Acts as the main control unit, processing CAN messages, managing actuators, and acquiring sensor measurements.
-- **ESP32:** Serves as the wireless communication gateway, forwarding telemetry to an MQTT-based monitoring dashboard.
+- **Arduino Uno:** Handles driver inputs, analog acquisition, and LED matrix indicators.
+- **STM32F407 Discovery:** Acts as the main control unit, processing CAN messages, acquiring sensor measurements, and controlling actuators.
+- **ESP32:** Provides wireless connectivity and acts as a gateway for transmitting system telemetry.
 
-The different modules communicate through CAN and UART interfaces, while MQTT provides connectivity between the embedded system and the Node-RED dashboard.
+The different modules communicate through SPI, CAN, I²C, and UART interfaces. MQTT and Node-RED extend the system with remote monitoring capabilities.
 
 ## ✨ Key Features
 
-### 1. Driver Input & Lighting Control
-- Potentiometer-based input for motor command generation.
-- Turn-signal and hazard-light switches.
-- LED matrix indicators.
-- Transmission of lighting states and motor commands over the CAN bus.
-- CAN communication using the MCP2515 CAN controller.
+### 1. Driver Input & Interface
 
-### 2. Motor Control & Embedded Monitoring
-The STM32F407 Discovery board handles the main control and monitoring operations:
+The Arduino Uno handles the input interface and visual indicators.
+
+- Potentiometer-based analog input acquisition.
+- Three-state switch.
+- Push-button input.
+- Two daisy-chained 8×8 LED matrices for visual indication.
+- SPI communication with the MCP2515 CAN controller.
+
+### 2. CAN Bus Communication
+
+Communication between the Arduino Uno and STM32F407 is established through a CAN interface.
+
+- MCP2515 CAN controller.
+- SN65HVD230 CAN transceiver.
+- CAN High and CAN Low signal lines.
+- Exchange of information between the distributed microcontroller nodes.
+
+### 3. Sensor Acquisition & Monitoring
+
+The STM32F407 Discovery handles measurements from several sensors:
+
+| Component | Interface | Function |
+|---|---|---|
+| LM35 | ADC | Temperature measurement |
+| HC-SR04 | Timer | Ultrasonic distance measurement |
+| INA219 | I²C | Current measurement |
+
+### 4. Actuator & Motor Control
+
+The STM32F407 controls external actuators through the L298N motor driver.
 
 - DC motor control using PWM.
-- Distance measurement using the HC-SR04 ultrasonic sensor.
-- Motor current monitoring using the INA219 sensor.
-- Temperature acquisition using the LM35 sensor.
-- Obstacle detection and automatic motor stopping.
-- Cooling fan control based on motor current and temperature thresholds.
+- Cooling fan control.
+- Timer-based actuator control.
+- Monitoring of motor-related parameters.
 
-### 3. Wireless Connectivity & IoT Monitoring
-The ESP32 acts as a gateway between the embedded control system and the remote monitoring interface.
+### 5. Wireless Connectivity & IoT Monitoring
 
-- UART communication between the STM32 and ESP32.
-- JSON-based telemetry transfer.
-- Wireless connectivity through Wi-Fi.
-- MQTT message publishing.
-- Real-time vehicle parameter visualization using Node-RED.
+The ESP32 provides wireless connectivity to the embedded system.
 
-### 4. RTOS-Based Implementation
+- UART communication with the STM32F407.
+- Wi-Fi connectivity.
+- MQTT-based telemetry transmission.
+- Remote monitoring through a Node-RED dashboard.
 
-The STM32 firmware was developed in two versions:
+### 6. Real-Time Embedded Software
 
-- **Bare-metal implementation:** Direct execution of the embedded control and monitoring logic.
-- **FreeRTOS implementation:** Modular task-based execution using CMSIS-RTOS2.
+The STM32 firmware explores two implementation approaches:
 
-The RTOS implementation separates operations into dedicated tasks for:
-- Sensor acquisition.
-- Actuator and motor control.
-- UART telemetry communication.
+- **Bare-metal programming:** Direct implementation of embedded control and monitoring operations.
+- **FreeRTOS:** Task-based implementation using CMSIS-RTOS2.
 
-This approach provides practical experience with task scheduling, timing management, and concurrent embedded operations.
+The RTOS implementation separates operations into dedicated tasks for sensor acquisition, actuator control, and communication.
 
 ---
 
 ## 🏗️ System Architecture
 
-The system follows a distributed architecture where each microcontroller is responsible for a dedicated part of the application.
+The project follows a distributed architecture involving three microcontroller platforms, each responsible for a dedicated part of the application.
 
-```mermaid
-flowchart TD
-    subgraph NODE_A["Arduino Uno - Driver Interface"]
-        A1["Potentiometer"]
-        A2["Turn Signal Switch"]
-        A3["Hazard Switch"]
-        A4["LED Matrices"]
-        A1 --> A5["Input Processing"]
-        A2 --> A5
-        A3 --> A5
-        A5 --> A4
-    end
+The following diagram illustrates the hardware organization, connected peripherals, sensors, actuators, and communication interfaces.
 
-    subgraph NODE_B["STM32F407 - Main Control Unit"]
-        B1["CAN Message Processing"]
-        B2["Sensor Acquisition"]
-        B3["Motor & Actuator Control"]
-        B4["PWM Motor Control"]
-        B5["Cooling Fan Control"]
-        B1 --> B3
-        B2 --> B3
-        B3 --> B4
-        B3 --> B5
-    end
+![Automotive Dashboard Hardware Architecture](docs/images/system-architecture.webp)
 
-    subgraph NODE_C["ESP32 - IoT Gateway"]
-        C1["UART Reception"]
-        C2["JSON Telemetry"]
-        C3["Wi-Fi / MQTT"]
-        C1 --> C2
-        C2 --> C3
-    end
+### 1. Arduino Uno – Driver Input Interface
 
-    subgraph CLOUD["Monitoring Layer"]
-        D1["MQTT Broker"]
-        D2["Node-RED Dashboard"]
-        D1 --> D2
-    end
+The Arduino Uno handles the driver input interface and visual indicators.
 
-    NODE_A <-->|"CAN Bus / MCP2515"| NODE_B
-    NODE_B -->|"UART"| NODE_C
-    NODE_C -->|"Wi-Fi / MQTT"| D1
-```
+**Connected components:**
 
-### Communication Interfaces
+- Potentiometer for analog input acquisition (ADC).
+- Three-state switcher.
+- Push button.
+- Two 8×8 LED matrices connected in a daisy-chain configuration.
 
-| Interface | Purpose |
-|---|---|
-| CAN Bus | Communication between Arduino Uno and STM32F407 |
-| UART | Telemetry exchange between STM32F407 and ESP32 |
-| Wi-Fi | Wireless network connectivity |
-| MQTT | Telemetry publishing and remote monitoring |
-| PWM | Motor speed/control signal generation |
+The Arduino communicates with the MCP2515 CAN controller through SPI.
+
+### 2. CAN Communication Interface
+
+The CAN interface connects the Arduino Uno to the STM32F407 Discovery board.
+
+**Main components:**
+
+- MCP2515 CAN controller.
+- SN65HVD230 CAN transceiver.
+- CAN High and CAN Low signal lines.
+
+The MCP2515 interfaces with the Arduino through SPI, while the CAN transceiver provides the physical CAN bus interface on the STM32 side.
+
+### 3. STM32F407 Discovery – Main Control Unit
+
+The STM32F407 Discovery performs the main sensor acquisition and actuator control operations.
+
+**Sensors:**
+
+| Component | Interface | Function |
+|---|---|---|
+| LM35 | ADC | Temperature acquisition |
+| HC-SR04 | Timer | Distance measurement |
+| INA219 | I²C | Current measurement |
+
+**Actuators:**
+
+| Component | Interface | Function |
+|---|---|---|
+| L298N | Timer / PWM | Motor driver control |
+| DC Motor | L298N outputs OUT1 / OUT2 | Motor actuation |
+| Cooling Fan | L298N outputs OUT3 / OUT4 | Fan control |
+
+### 4. ESP32 – Wireless Connectivity
+
+The ESP32 communicates with the STM32F407 through UART.
+
+It provides the wireless communication layer used to extend the embedded system with MQTT-based telemetry and remote monitoring.
+
+### Communication Interfaces Summary
+
+| Interface | Connected Components | Purpose |
+|---|---|---|
+| SPI | Arduino Uno ↔ MCP2515 | CAN controller communication |
+| CAN | Arduino Uno ↔ STM32F407 | Inter-controller communication |
+| ADC | LM35 / Potentiometer | Analog signal acquisition |
+| I²C | INA219 ↔ STM32F407 | Current measurements |
+| Timer | HC-SR04 ↔ STM32F407 | Distance measurement |
+| PWM | STM32F407 ↔ L298N | Motor control |
+| UART | STM32F407 ↔ ESP32 | Serial data exchange |
+| Wi-Fi | ESP32 ↔ Network | Wireless connectivity |
+| MQTT | ESP32 ↔ MQTT Broker | Telemetry communication |
+
+---
+
+## 🔄 System Workflow
+
+The system operates through cooperation between the different embedded nodes.
+
+1. **Driver Input Acquisition:** The Arduino Uno reads the potentiometer and switch states.
+2. **CAN Communication:** Input information is exchanged with the STM32F407 through the CAN bus.
+3. **Sensor Acquisition:** The STM32F407 acquires temperature, distance, and current measurements.
+4. **Actuator Control:** The STM32 processes the system inputs and controls the DC motor and cooling fan through the L298N driver.
+5. **Telemetry Exchange:** System information is transferred from the STM32F407 to the ESP32 through UART.
+6. **Wireless Communication:** The ESP32 publishes telemetry through MQTT over Wi-Fi.
+7. **Remote Monitoring:** Node-RED receives the telemetry and presents the system parameters through a monitoring dashboard.
+
+---
+
+## 🧵 Real-Time Software Implementation
+
+An important aspect of this project is the exploration of different embedded software architectures.
+
+The STM32F407 firmware was developed using both bare-metal programming and FreeRTOS.
+
+The FreeRTOS implementation introduces task-based software organization, separating different responsibilities such as:
+
+- Sensor acquisition.
+- Motor and actuator control.
+- UART communication.
+- Telemetry handling.
+
+This provides practical experience with real-time task scheduling, concurrent operations, peripheral management, and embedded communication.
+
+---
+
+## 📊 Monitoring Dashboard
+
+The IoT layer extends the embedded system beyond local hardware interactions.
+
+Using the ESP32, MQTT, and Node-RED, system telemetry can be transmitted wirelessly and visualized through a centralized dashboard.
+
+The monitoring layer is intended to provide visibility into:
+
+- Sensor measurements.
+- Motor-related parameters.
+- System operating states.
+- Actuator information.
+- Vehicle input information.
+
+*Screenshots of the Node-RED dashboard and live monitoring can be added here.*
 
 ---
 
 ## 🛠️ Hardware Components
 
-| Component | Purpose |
+| Component | Role |
 |---|---|
-| Arduino Uno | Driver inputs and lighting interface |
+| Arduino Uno | Driver input acquisition and LED matrix control |
 | STM32F407 Discovery | Main embedded control unit |
 | ESP32 | Wireless communication gateway |
-| MCP2515 | CAN bus controller |
-| HC-SR04 | Ultrasonic distance measurement |
-| INA219 | Current monitoring |
-| LM35 | Temperature measurement |
+| MCP2515 | CAN controller |
+| SN65HVD230 | CAN transceiver |
+| HC-SR04 | Ultrasonic distance sensor |
+| LM35 | Temperature sensor |
+| INA219 | Current sensor |
+| L298N | Motor driver |
 | DC Motor | Motor control demonstration |
-| Cooling Fan | Temperature/current-based cooling |
-| LED Matrices | Lighting and indicator visualization |
-| Potentiometer | Analog command input |
-| Switches | Turn-signal and hazard inputs |
+| Cooling Fan | Active cooling actuator |
+| 8×8 LED Matrices | Visual indicators |
+| Potentiometer | Analog input |
+| Switches and Push Button | Driver input interface |
+
+---
 
 ## 💻 Software & Technologies
 
@@ -144,87 +228,18 @@ flowchart TD
 | Embedded C / C++ | Microcontroller firmware |
 | STM32 | Embedded control and peripheral management |
 | FreeRTOS | Real-time task management |
-| CMSIS-RTOS2 | RTOS API and task management |
-| CAN Protocol | Inter-controller communication |
-| UART | Serial telemetry transmission |
+| CMSIS-RTOS2 | RTOS programming interface |
+| CAN Bus | Inter-controller communication |
+| SPI | CAN controller communication |
+| I²C | Sensor communication |
+| UART | Serial communication |
+| PWM | Motor and actuator control |
+| ESP32 | Wireless connectivity |
 | MQTT | IoT messaging |
-| ESP32 | Wi-Fi connectivity |
 | Node-RED | Monitoring dashboard |
 | JSON | Structured telemetry data |
 
----
 
-## ⚙️ System Workflow
-
-1. Driver inputs are acquired by the Arduino Uno.
-2. The Arduino processes the input states and sends motor commands and lighting information through CAN.
-3. The STM32F407 receives CAN messages and executes the corresponding control operations.
-4. Sensors continuously provide information about distance, motor current, and temperature.
-5. The STM32 processes these measurements and manages the motor and cooling fan accordingly.
-6. Telemetry information is transferred to the ESP32 through UART using JSON messages.
-7. The ESP32 publishes the received information through MQTT over Wi-Fi.
-8. Node-RED receives the telemetry and presents the system parameters through a monitoring dashboard.
-
----
-
-## 🔄 Development & Implementation
-
-One of the main objectives of this project was to explore different approaches to embedded software organization.
-
-The STM32 firmware was initially developed using a bare-metal approach, followed by a FreeRTOS-based implementation.
-
-The RTOS version introduced task separation for sensor acquisition, actuator control, and communication, providing practical experience with:
-
-- Periodic task scheduling.
-- Concurrent embedded operations.
-- Inter-task coordination.
-- Peripheral management.
-- Communication between distributed embedded nodes.
-
----
-
-## 📊 Monitoring Dashboard
-
-The Node-RED dashboard provides a centralized view of the embedded system's operating parameters.
-
-The monitored information includes:
-
-- Motor command and operating state.
-- Temperature measurements.
-- Obstacle detection status.
-- Cooling fan status.
-- Driver lighting and indicator inputs.
-
-*Dashboard screenshots and demonstration media can be added here.*
-
----
-
-## 🎯 Project Objectives & Learning Outcomes
-
-This project provided practical experience in several areas of embedded and automotive-oriented development:
-
-- Designing a distributed multi-microcontroller architecture.
-- Implementing CAN-based communication.
-- Developing embedded firmware for STM32 and ESP32 platforms.
-- Acquiring and processing sensor measurements.
-- Controlling actuators using PWM.
-- Exploring real-time operating systems with FreeRTOS.
-- Implementing UART-based inter-controller communication.
-- Integrating MQTT and Wi-Fi connectivity.
-- Developing remote monitoring interfaces using Node-RED.
-
-## 🚀 Future Improvements
-
-Potential extensions include:
-
-- Integrating CAN message filtering and additional diagnostic mechanisms.
-- Implementing fault detection and error handling.
-- Extending telemetry with additional vehicle parameters.
-- Adding data logging and historical visualization.
-- Improving communication security and reliability.
-- Developing a more advanced automotive dashboard interface.
-
----
 
 ## ⚠️ Disclaimer
 
@@ -244,4 +259,4 @@ Interested in Embedded Systems, Automotive Software, CAN Communication, and IoT.
 
 ---
 
-*Developed as a practical exploration of embedded control systems, inter-microcontroller communication, and connected automotive applications.*
+*Developed as a practical exploration of distributed embedded systems, automotive communication networks, real-time software, and connected vehicle technologies.*
