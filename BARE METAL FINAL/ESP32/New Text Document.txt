@@ -1,0 +1,102 @@
+#include <WiFi.h>
+#include <PubSubClient.h>
+#include <ArduinoJson.h>
+
+HardwareSerial U2(2);
+
+// ---- WiFi ----
+const char* WIFI_SSID = "";
+const char* WIFI_PASS = "";
+
+// ---- MQTT (HiveMQ public) ----
+const char* MQTT_HOST = "broker.hivemq.com";
+const uint16_t MQTT_PORT = 1883;
+
+WiFiClient wifiClient;
+PubSubClient mqtt(wifiClient);
+
+static void connectWiFi() {
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  while (WiFi.status() != WL_CONNECTED) delay(300);
+}
+
+static void connectMQTT() {
+  mqtt.setServer(MQTT_HOST, MQTT_PORT);
+  while (!mqtt.connected()) {
+    String clientId = "esp32-can-";
+    clientId += String((uint32_t)ESP.getEfuseMac(), HEX);
+    mqtt.connect(clientId.c_str());
+    if (!mqtt.connected()) delay(800);
+  }
+}
+
+void setup() {
+  Serial.begin(115200);
+  U2.begin(115200, SERIAL_8N1, 16, 17);  // RX=16, TX=17
+
+  connectWiFi();
+  connectMQTT();
+}
+
+void loop() {
+  if (!mqtt.connected()) connectMQTT();
+  mqtt.loop(); // keep connection alive [web:192]
+
+  if (!U2.available()) return;
+
+  String line = U2.readStringUntil('\n');
+  line.trim();
+  if (line.length() == 0) return;
+
+  // Parse UART JSON
+  StaticJsonDocument<256> doc;
+  DeserializationError err = deserializeJson(doc, line); // [web:201]
+  if (err) {
+    Serial.print("JSON parse fail: ");
+    Serial.println(err.c_str());
+    return;
+  }
+
+  int duty = doc["duty"] | 0;
+  int haz  = doc["haz"]  | 0;
+  const char* sw = doc["sw"] | "UNKNOWN";
+  int fan  = doc["fan"]  | 0;
+  int obs  = doc["obs"]  | 0;
+  int tempCx10 = doc["tempCx10"] | 0;
+
+  // Publish as simple payloads
+  char buf[16];
+
+  snprintf(buf, sizeof(buf), "%d", duty);
+  mqtt.publish("can/duty", buf);
+
+  snprintf(buf, sizeof(buf), "%d", haz);
+  mqtt.publish("can/haz", buf);
+
+  mqtt.publish("can/sw", sw);
+
+  snprintf(buf, sizeof(buf), "%d", fan);
+  mqtt.publish("can/fan", buf);
+
+  snprintf(buf, sizeof(buf), "%d", obs);
+  mqtt.publish("can/obs", buf);
+
+  // tempCx10 -> tempC as decimal string (e.g., 23.7)
+  snprintf(buf, sizeof(buf), "%d.%d", tempCx10 / 10, abs(tempCx10 % 10));
+  mqtt.publish("can/tempC", buf);
+
+  // Optional local debug
+  Serial.print("PUB duty=");
+  Serial.print(duty);
+  Serial.print(" haz=");
+  Serial.print(haz);
+  Serial.print(" sw=");
+  Serial.print(sw);
+  Serial.print(" fan=");
+  Serial.print(fan);
+  Serial.print(" obs=");
+  Serial.print(obs);
+  Serial.print(" tempC=");
+  Serial.println(buf);
+}

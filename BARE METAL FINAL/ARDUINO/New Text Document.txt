@@ -1,0 +1,352 @@
+#include <SPI.h>
+#include <mcp_can.h>
+#include <LedControl.h>
+
+// -------------------- PIN MAP --------------------
+const int CAN_CS_PIN   = 10;
+const int CAN_INT_PIN  = 2;    // MCP2515 INT (kept free)
+const int POT_PIN      = A0;
+
+// MAX7219 matrices (avoid SPI pins 10..13 used by MCP2515)
+const int MAX_DIN_PIN  = 7;
+const int MAX_CLK_PIN  = 6;
+const int MAX_CS_PIN   = 5;
+
+// Inputs
+const int swRightPin   = 3;    // 3-position switch throw 1
+const int swLeftPin    = 4;    // 3-position switch throw 2
+const int hazardPin    = 8;    // hazard push button
+
+// -------------------- CAN --------------------
+MCP_CAN CAN(CAN_CS_PIN);
+unsigned long lastCanTxMs = 0;
+const unsigned long canPeriodMs = 50;   // CAN TX period (ms)
+
+// -------------------- Serial debug --------------------
+unsigned long lastDebugMs = 0;
+const unsigned long debugPeriodMs = 200; // print 5 times/sec
+
+// -------------------- LED MATRICES --------------------
+LedControl lc(MAX_DIN_PIN, MAX_CLK_PIN, MAX_CS_PIN, 2);
+
+byte idlePattern[8] = {
+  B11111111, B11111111, B11111111, B11111111,
+  B11111111, B11111111, B11111111, B11111111
+};
+
+enum Mode { IDLE, RIGHT_TURN, LEFT_TURN, HAZARD };
+Mode mode = IDLE, lastMode = IDLE;
+
+// Animation timing
+unsigned long lastAnimStepMs = 0;
+const unsigned long stepMs = 70;
+
+// Turn bar state (3-wide)
+int barPos = 0;
+int barDir = +1;
+
+// Hazard bar state
+int barPosR = 0;
+int barPosL = 7;
+
+// -------------------- Hazard button debounce --------------------
+bool hazardOn = false;
+int lastHazardReading = HIGH;
+int hazardStableState = HIGH;
+unsigned long lastHazardChangeMs = 0;
+const unsigned long debounceMs = 40;
+
+// -------------------- Pot smoothing (running average) --------------------
+const uint8_t NUM_READINGS = 8;        // lower -> more responsive, higher -> smoother
+int readings[NUM_READINGS];
+uint8_t readIndex = 0;
+long readingSum = 0;
+
+unsigned long lastPotSampleMs = 0;
+const unsigned long potSampleMs = 5;   // fast sampling (ms)
+
+// Stable duty
+uint8_t dutyStable = 0;
+uint8_t dutyPrevStable = 0;
+const uint8_t DUTY_DEADBAND = 1;       // keep it small, so gradual decel is detected
+bool dutyInit = false;
+
+// -------------------- Brake flash (cumulative decel) --------------------
+// setIntensity: 0..15
+const int NORMAL_INTENSITY = 4;
+const int BRAKE_INTENSITY  = 12;
+
+const uint8_t BRAKE_DROP_THRESHOLD = 10;       // total duty drop in a short window
+const unsigned long BRAKE_FLASH_MS = 600;      // 0.6 s flash
+const unsigned long DECEL_WINDOW_MS = 400;     // accumulate drops within this window
+
+unsigned long brakeUntilMs = 0;
+int lastAppliedIntensity = -1;
+
+// Decel accumulation
+unsigned long decelWindowStartMs = 0;
+int decelAccum = 0;
+
+// -------------------- SETUP --------------------
+void setup() {
+  Serial.begin(500000); // if your PC/IDE struggles, use 115200
+
+  pinMode(swRightPin, INPUT_PULLUP);
+  pinMode(swLeftPin,  INPUT_PULLUP);
+  pinMode(hazardPin,  INPUT_PULLUP);
+  pinMode(CAN_INT_PIN, INPUT_PULLUP);
+
+  // CAN init @ 500 kbps, crystal set to 8MHz
+  // If your MCP2515 board is 16MHz, change MCP_8MHZ -> MCP_16MHZ
+  while (CAN_OK != CAN.begin(MCP_ANY, CAN_500KBPS, MCP_8MHZ)) {
+    Serial.println("CAN init failed, retrying...");
+    delay(100);
+  }
+  Serial.println("CAN init OK!");
+  CAN.setMode(MCP_NORMAL);
+  delay(100);
+
+  // Init MAX7219 matrices
+  for (int addr = 0; addr < 2; addr++) {
+    lc.shutdown(addr, false);
+    lc.setIntensity(addr, NORMAL_INTENSITY);
+    lc.clearDisplay(addr);
+  }
+
+  // Init smoothing buffer
+  int first = analogRead(POT_PIN);
+  for (uint8_t i = 0; i < NUM_READINGS; i++) {
+    readings[i] = first;
+    readingSum += first;
+  }
+
+  int avg = (int)(readingSum / NUM_READINGS);
+  dutyStable = (uint8_t)map(avg, 0, 1023, 0, 49);
+  dutyPrevStable = dutyStable;
+  dutyInit = true;
+
+  showBitmap(0, idlePattern);
+  showBitmap(1, idlePattern);
+}
+
+// -------------------- LOOP --------------------
+void loop() {
+  unsigned long now = millis();
+
+  // 1) Pot update + brake detection (fast)
+  updatePotAndBrake(now);
+
+  // 2) CAN TX (send stable duty)
+  if (now - lastCanTxMs >= canPeriodMs) {
+    lastCanTxMs = now;
+    sendDutyOverCan(dutyStable);
+  }
+
+  // 3) Print duty periodically (debug)
+  if (now - lastDebugMs >= debugPeriodMs) {
+    lastDebugMs = now;
+    Serial.print("dutyStable=");
+    Serial.print(dutyStable);
+    Serial.print("  brake=");
+    Serial.println((now < brakeUntilMs) ? 1 : 0);
+  }
+
+  // 4) Hazard toggle
+  updateHazardToggle(now);
+
+  // 5) Read 3-position switch
+  int rightSel = (digitalRead(swRightPin) == LOW);
+  int leftSel  = (digitalRead(swLeftPin)  == LOW);
+
+  // 6) Mode selection
+  if (hazardOn) mode = HAZARD;
+  else if (!rightSel && !leftSel) mode = IDLE;
+  else if (rightSel) mode = RIGHT_TURN;
+  else mode = LEFT_TURN;
+
+  // 7) Reset animation on mode change
+  if (mode != lastMode) {
+    lastAnimStepMs = now;
+
+    if (mode == RIGHT_TURN) { barPos = 0; barDir = +1; }
+    else if (mode == LEFT_TURN) { barPos = 7; barDir = -1; }
+    else if (mode == HAZARD) { barPosR = 0; barPosL = 7; }
+
+    lastMode = mode;
+  }
+
+  // 8) Step animation
+  if (mode != IDLE && (now - lastAnimStepMs >= stepMs)) {
+    lastAnimStepMs = now;
+
+    if (mode == HAZARD) {
+      barPosR++; if (barPosR > 5) barPosR = 0;
+      barPosL--; if (barPosL < 2) barPosL = 7;
+    } else {
+      barPos += barDir;
+      if (mode == RIGHT_TURN && barPos > 5) barPos = 0;
+      if (mode == LEFT_TURN  && barPos < 2) barPos = 7;
+    }
+  }
+
+  // 9) Brightness apply (only on change)
+  applyBrightness(now);
+
+  // 10) Render
+  if (mode == IDLE) {
+    showBitmap(0, idlePattern);
+    showBitmap(1, idlePattern);
+  } else if (mode == RIGHT_TURN) {
+    showBitmap(0, idlePattern);
+    showSlidingBarRight(1, barPos);
+  } else if (mode == LEFT_TURN) {
+    showBitmap(1, idlePattern);
+    showSlidingBarLeft(0, barPos);
+  } else { // HAZARD
+    showSlidingBarLeft(0, barPosL);
+    showSlidingBarRight(1, barPosR);
+  }
+}
+
+// -------------------- Pot smoothing + braking detection --------------------
+void updatePotAndBrake(unsigned long now) {
+  if (now - lastPotSampleMs < potSampleMs) return;
+  lastPotSampleMs = now;
+
+  int raw = analogRead(POT_PIN);
+
+  // Running average update (ring buffer smoothing) [web:295]
+  readingSum -= readings[readIndex];
+  readings[readIndex] = raw;
+  readingSum += raw;
+  readIndex++;
+  if (readIndex >= NUM_READINGS) readIndex = 0;
+
+  int avg = (int)(readingSum / NUM_READINGS);
+  uint8_t dutyNew = (uint8_t)map(avg, 0, 1023, 0, 49);
+
+  if (!dutyInit) {
+    dutyStable = dutyNew;
+    dutyPrevStable = dutyStable;
+    dutyInit = true;
+    return;
+  }
+
+  // Deadband: ignore tiny jitter
+  int diff = (int)dutyNew - (int)dutyStable;
+  if (abs(diff) < (int)DUTY_DEADBAND) return;
+
+  // Accept new stable duty
+  dutyPrevStable = dutyStable;
+  dutyStable = dutyNew;
+
+  // --- Cumulative deceleration detector ---
+  if (dutyStable < dutyPrevStable) {
+    int dropStep = (int)dutyPrevStable - (int)dutyStable;
+
+    // Start/reset window if needed
+    if (decelAccum == 0) decelWindowStartMs = now;
+    if (now - decelWindowStartMs > DECEL_WINDOW_MS) {
+      decelAccum = 0;
+      decelWindowStartMs = now;
+    }
+
+    decelAccum += dropStep;
+
+    if (decelAccum >= (int)BRAKE_DROP_THRESHOLD) {
+      brakeUntilMs = now + BRAKE_FLASH_MS;
+      decelAccum = 0; // re-arm
+    }
+  } else {
+    // If not decreasing, reset accumulator
+    decelAccum = 0;
+  }
+}
+
+// -------------------- CAN SEND --------------------
+void debugPrintTx(uint8_t duty, bool hazardOn, bool rightSel, bool leftSel) {
+  // Resolve 3-state switch into a single text
+  const char* turn =
+      (rightSel && !leftSel) ? "RIGHT" :
+      (!rightSel && leftSel) ? "LEFT"  :
+      (!rightSel && !leftSel) ? "CENTER" : "INVALID"; // both active shouldn't happen
+
+  Serial.print("TX -> duty=");
+  Serial.print(duty);
+  Serial.print("  hazard=");
+  Serial.print(hazardOn ? "ON" : "OFF");
+  Serial.print("  switch=");
+  Serial.println(turn);
+}
+
+
+void sendDutyOverCan(uint8_t duty) {
+
+  bool rightSel = (digitalRead(swRightPin) == LOW); // INPUT_PULLUP => LOW means active [web:85]
+  bool leftSel  = (digitalRead(swLeftPin)  == LOW);
+
+  // Use latched hazard state (hazardOn) or raw press:
+  bool hazardState = hazardOn; // or (digitalRead(hazardPin) == LOW);
+
+  // ---- CAN payload (example) ----
+  uint8_t flags = 0;
+  if (hazardState) flags |= (1 << 0);
+  if (rightSel)    flags |= (1 << 1);
+  if (leftSel)     flags |= (1 << 2);
+
+  byte data[3] = { duty, flags, 0 };
+  CAN.sendMsgBuf(0x103, 0, 3, data);
+
+  // ---- Human-readable serial debug ----
+  debugPrintTx(duty, hazardState, rightSel, leftSel);
+}
+
+
+
+
+// -------------------- Brightness control --------------------
+void applyBrightness(unsigned long now) {
+  int intensity = (now < brakeUntilMs) ? BRAKE_INTENSITY : NORMAL_INTENSITY;
+
+  if (intensity == lastAppliedIntensity) return;
+  lastAppliedIntensity = intensity;
+
+  lc.setIntensity(0, intensity);
+  lc.setIntensity(1, intensity);
+}
+
+// -------------------- Hazard button debounce --------------------
+void updateHazardToggle(unsigned long now) {
+  int reading = digitalRead(hazardPin);
+
+  if (reading != lastHazardReading) {
+    lastHazardChangeMs = now;
+    lastHazardReading = reading;
+  }
+
+  if (now - lastHazardChangeMs > debounceMs) {
+    if (reading != hazardStableState) {
+      hazardStableState = reading;
+      if (hazardStableState == LOW) hazardOn = !hazardOn;
+    }
+  }
+}
+
+// -------------------- Matrix helpers --------------------
+void showBitmap(int addr, byte bitmap[8]) {
+  for (int row = 0; row < 8; row++) lc.setRow(addr, row, bitmap[row]);
+}
+
+void showSlidingBarRight(int addr, int col) {
+  lc.clearDisplay(addr);
+  lc.setColumn(addr, col + 0, B11111111);
+  lc.setColumn(addr, col + 1, B11111111);
+  lc.setColumn(addr, col + 2, B11111111);
+}
+
+void showSlidingBarLeft(int addr, int col) {
+  lc.clearDisplay(addr);
+  lc.setColumn(addr, col - 0, B11111111);
+  lc.setColumn(addr, col - 1, B11111111);
+  lc.setColumn(addr, col - 2, B11111111);
+}
